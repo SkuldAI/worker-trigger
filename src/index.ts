@@ -14,7 +14,7 @@
 import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'crypto';
-import type { Enabled, FlowsLike, IntervalTrigger, Logger, QueueStore, QueueTrigger, TriggerDeclaration, WorkerStats, WorkerTriggerOptions } from './types';
+import type { Enabled, FlowsLike, IntervalTrigger, Logger, QueueStore, QueueTrigger, StartOptions, TriggerDeclaration, WorkerStats, WorkerTriggerOptions } from './types';
 
 export * from './types';
 export { mongooseQueueStore, mongooseLockStore } from './mongoose';
@@ -86,8 +86,8 @@ export class WorkerTrigger<Ctx extends Record<string, unknown> = Record<string, 
             const t = w.trigger;
             if (t.type === 'queue') {
                 if (typeof t.flow === 'string') names.add(t.flow);
-                if (t.then) names.add(t.then);
-                if (t.catch) names.add(t.catch);
+                if (t.then) names.add(typeof t.then === 'string' ? t.then : t.then.flow);
+                if (t.catch) names.add(typeof t.catch === 'string' ? t.catch : t.catch.flow);
             }
         }
         return [...names].filter((n) => !registered.has(n));
@@ -97,12 +97,17 @@ export class WorkerTrigger<Ctx extends Record<string, unknown> = Record<string, 
      * Start every worker. Throws when a declared flow is not registered: `flows.execute` on an
      * unknown name silently returns its input, which a loop would read as "done" and spin on.
      */
-    start(): WorkerStats[] {
+    start(options: StartOptions = {}): WorkerStats[] {
         if (this.started) return this.stats();
         const missing = this.missingFlows();
-        if (missing.length) throw new Error(`worker-trigger: flows not registered: ${missing.join(', ')}`);
+        const missingSet = new Set(missing);
+        if (missing.length) {
+            if (options.onMissing !== 'skip') throw new Error(`worker-trigger: flows not registered: ${missing.join(', ')}`);
+            this.logger.error({ type: 'worker_flow_missing', missing, message: `worker-trigger: flows not registered — their workers stay stopped: ${missing.join(', ')}` });
+        }
         this.started = true;
         for (const w of this.workers.values()) {
+            if (this.needs(w).some((n) => missingSet.has(n))) { w.stats.enabled = false; continue; }
             if (!w.stats.enabled) {
                 this.logger.warn({ type: 'worker_disabled', flow: w.flow, message: `${w.flow}: ${describeEnabled(w.trigger.enabled)} — this instance will not run it` });
                 continue;
@@ -151,6 +156,17 @@ export class WorkerTrigger<Ctx extends Record<string, unknown> = Record<string, 
         }
     }
 
+    private needs(w: Worker): string[] {
+        const t = w.trigger;
+        const names = [w.flow];
+        if (t.type === 'queue') {
+            if (typeof t.flow === 'string') names.push(t.flow);
+            if (t.then) names.push(typeof t.then === 'string' ? t.then : t.then.flow);
+            if (t.catch) names.push(typeof t.catch === 'string' ? t.catch : t.catch.flow);
+        }
+        return names;
+    }
+
     private find(flowName: string): Worker | undefined {
         for (const w of this.workers.values()) if (w.flow === flowName) return w;
         return undefined;
@@ -185,9 +201,31 @@ export class WorkerTrigger<Ctx extends Record<string, unknown> = Record<string, 
         w.stats.lastRunAt = w.stats.lastClaimAt;
         w.stats.runs++;
 
-        const flowName = typeof t.flow === 'function' ? await t.flow(job, this.unsafe) : (t.flow ?? w.flow);
         const context = { ...this.unsafe, ...(t.context?.(job, this.unsafe) ?? {}) };
-        const baseInput = t.input ? await t.input(job, this.unsafe) : { job };
+        let flowName = typeof t.flow === 'function' ? await t.flow(job, this.unsafe) : (t.flow ?? w.flow);
+        let baseInput: Record<string, unknown> = t.input ? await t.input(job, this.unsafe) : { job };
+        if (t.dispatch) {
+            // The declaring flow decides what to run; it may also settle the job itself and say so.
+            let decision: any;
+            try {
+                decision = await this.flows.execute(w.flow, { requestId: randomUUID(), job }, context);
+            } catch (err) {
+                await this.settleFailure(w, t, store, job, err);
+                return;
+            }
+            if (decision?.skip) return;
+            if (!decision?.flow) throw new Error(`${w.flow}: dispatcher returned no flow`);
+            flowName = decision.flow;
+            baseInput = decision.input ?? baseInput;
+        }
+        // A flow name chosen at run time is not covered by start()'s check. `flows.execute` on an
+        // unknown name returns its input untouched, which would read as a clean completion — fail instead.
+        const registered: Map<string, unknown> | undefined = (this.flows as any).flows;
+        if (registered && !registered.has(flowName)) {
+            await this.settleFailure(w, t, store, job, new Error(`Flow "${flowName}" is not registered on this instance`));
+            return;
+        }
+        const isDone = (result: any): boolean => (typeof t.until === 'function' ? t.until(result) : !!result?.done);
 
         let beat: NodeJS.Timeout | undefined;
         if (t.heartbeatMs && store.heartbeat) {
@@ -200,7 +238,7 @@ export class WorkerTrigger<Ctx extends Record<string, unknown> = Record<string, 
         let result: any;
         let done = false;
         try {
-            if (t.until === 'done') {
+            if (t.until && t.until !== 'once') {
                 const budget = t.budgetMs ?? DEFAULT_BUDGET_MS;
                 const maxLoops = t.maxLoops ?? DEFAULT_MAX_LOOPS;
                 const startedAt = Date.now();
@@ -208,7 +246,7 @@ export class WorkerTrigger<Ctx extends Record<string, unknown> = Record<string, 
                 while (!done && Date.now() - startedAt < budget) {
                     if (++loops > maxLoops) throw new Error(`${flowName} spun ${loops} times without reporting done`);
                     result = await this.flows.execute(flowName, { requestId: randomUUID(), ...baseInput }, context);
-                    done = !!result?.done;
+                    done = isDone(result);
                     const pause = !done && t.pauseMs ? t.pauseMs(result) : 0;
                     if (pause > 0) await sleep(Math.min(pause, budget));
                 }
@@ -218,14 +256,7 @@ export class WorkerTrigger<Ctx extends Record<string, unknown> = Record<string, 
             }
         } catch (err) {
             if (beat) clearInterval(beat);
-            w.stats.failures++;
-            const error = err instanceof Error ? err : new Error(String(err));
-            this.logger.error({ type: 'worker_job_failed', flow: w.flow, message: error.message });
-            await store.fail(job, error, this.now()).catch((e) => this.logger.error({ type: 'worker_fail_hook_failed', flow: w.flow, message: messageOf(e) }));
-            if (t.catch) {
-                await this.flows.execute(t.catch, { requestId: randomUUID(), job, error: error.message }, { ...this.unsafe })
-                    .catch((e) => this.logger.error({ type: 'worker_catch_flow_failed', flow: w.flow, message: messageOf(e) }));
-            }
+            await this.settleFailure(w, t, store, job, err);
             return;
         }
         if (beat) clearInterval(beat);
@@ -233,11 +264,26 @@ export class WorkerTrigger<Ctx extends Record<string, unknown> = Record<string, 
         if (done) {
             await store.complete(job, result, this.now());
             if (t.then) {
-                await this.flows.execute(t.then, { requestId: randomUUID(), job, result }, { ...this.unsafe })
+                const flow = typeof t.then === 'string' ? t.then : t.then.flow;
+                const input = typeof t.then === 'object' && t.then.input ? t.then.input(job, result) : { job, result };
+                await this.flows.execute(flow, { requestId: randomUUID(), ...input }, { ...this.unsafe })
                     .catch((e) => this.logger.error({ type: 'worker_then_flow_failed', flow: w.flow, message: messageOf(e) }));
             }
         } else {
             await store.release(job, this.now());
+        }
+    }
+
+    private async settleFailure(w: Worker, t: QueueTrigger, store: QueueStore, job: any, err: unknown): Promise<void> {
+        w.stats.failures++;
+        const error = err instanceof Error ? err : new Error(String(err));
+        this.logger.error({ type: 'worker_job_failed', flow: w.flow, message: error.message });
+        await store.fail(job, error, this.now()).catch((e) => this.logger.error({ type: 'worker_fail_hook_failed', flow: w.flow, message: messageOf(e) }));
+        if (t.catch) {
+            const flow = typeof t.catch === 'string' ? t.catch : t.catch.flow;
+            const input = typeof t.catch === 'object' && t.catch.input ? t.catch.input(job, error) : { job, error: error.message };
+            await this.flows.execute(flow, { requestId: randomUUID(), ...input }, { ...this.unsafe })
+                .catch((e) => this.logger.error({ type: 'worker_catch_flow_failed', flow: w.flow, message: messageOf(e) }));
         }
     }
 }

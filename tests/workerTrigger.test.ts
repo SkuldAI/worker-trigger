@@ -228,3 +228,78 @@ describe('registerFolder', () => {
         fs.rmSync(dir, { recursive: true, force: true });
     });
 });
+
+describe('WorkerTrigger — dispatch, until predicate, mapped then/catch, skip', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('dispatch: the declaring flow chooses the flow and input; skip ends the tick untouched', async () => {
+        const f = flowsWith(['story/dispatch', 'story/generate', 'story/after'], jest.fn(async (name: string, input: any) => {
+            if (name === 'story/dispatch') return input.job.id === 'skip' ? { skip: true } : { flow: 'story/generate', input: { storyId: input.job.id } };
+            return { ok: 1 };
+        }));
+        const store = memoryStore([{ id: 'skip' }, { id: 's2' }]);
+        const wt = new WorkerTrigger(f, { models: {} }, { logger: silent });
+        wt.register('story/dispatch', { type: 'queue', every: 100, store, dispatch: true, context: (job) => ({ story: job }), then: { flow: 'story/after', input: (job, result) => ({ storyId: job.id, ok: result.ok }) } });
+        wt.start();
+        await jest.advanceTimersByTimeAsync(100);
+        expect(store.log).toEqual(['reap', 'claim:skip']);
+        await jest.advanceTimersByTimeAsync(100);
+        expect(f.execute.mock.calls.map((c: any) => c[0])).toEqual(['story/dispatch', 'story/dispatch', 'story/generate', 'story/after']);
+        expect((f.execute.mock.calls[2][1] as any).storyId).toBe('s2');
+        expect((f.execute.mock.calls[2][2] as any).story).toEqual({ id: 's2' });
+        expect(f.execute.mock.calls[3][1]).toMatchObject({ storyId: 's2', ok: 1 });
+        expect(store.log).toContain('complete:s2');
+        wt.stop();
+    });
+
+    it('until as a predicate and catch with a mapped input', async () => {
+        const f = flowsWith(['chain/release', 'chain/fail'], jest.fn()
+            .mockResolvedValueOnce({ released: true, done: false })
+            .mockResolvedValueOnce({ released: false, done: false })
+            .mockRejectedValueOnce(new Error('bad'))
+            .mockResolvedValue({}));
+        const store = memoryStore([{ id: 'c1' }, { id: 'c2' }]);
+        const wt = new WorkerTrigger(f, {}, { logger: silent });
+        wt.register('chain/release', { type: 'queue', every: 100, store, until: (r) => !!r.done || !r.released, catch: { flow: 'chain/fail', input: (job, e) => ({ importId: job.id, reason: e.message }) } });
+        wt.start();
+        await jest.advanceTimersByTimeAsync(100);
+        expect(f.execute).toHaveBeenCalledTimes(2);
+        expect(store.log).toContain('complete:c1');
+        await jest.advanceTimersByTimeAsync(100);
+        expect(store.log).toContain('fail:c2:bad');
+        expect(f.execute.mock.calls[3][0]).toBe('chain/fail');
+        expect(f.execute.mock.calls[3][1]).toMatchObject({ importId: 'c2', reason: 'bad' });
+        wt.stop();
+    });
+
+    it('start({ onMissing: skip }) leaves only the workers with missing flows stopped', async () => {
+        const f = flowsWith(['ok']);
+        const wt = new WorkerTrigger(f, {}, { logger: silent });
+        wt.register('ok', { type: 'interval', every: 10 });
+        wt.register('gone', { type: 'interval', every: 10 });
+        const stats = wt.start({ onMissing: 'skip' });
+        expect(stats.map((s) => [s.flow, s.enabled])).toEqual([['ok', true], ['gone', false]]);
+        await jest.advanceTimersByTimeAsync(10);
+        expect(f.execute).toHaveBeenCalledTimes(1);
+        expect(silent.error).toHaveBeenCalledWith(expect.objectContaining({ type: 'worker_flow_missing', missing: ['gone'] }));
+        wt.stop();
+    });
+});
+
+describe('WorkerTrigger — run-time flow names', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+    it('fails the job when a dispatched flow is not registered, instead of completing it', async () => {
+        const f = flowsWith(['d', 'f'], jest.fn(async (name: string) => (name === 'd' ? { flow: 'missing/flow' } : {})));
+        const store = memoryStore([{ id: 'j' }]);
+        const wt = new WorkerTrigger(f, {}, { logger: silent });
+        wt.register('d', { type: 'queue', every: 100, store, dispatch: true, catch: 'f' });
+        wt.start();
+        await jest.advanceTimersByTimeAsync(100);
+        expect(store.log).toContain('fail:j:Flow "missing/flow" is not registered on this instance');
+        expect(store.log).not.toContain('complete:j');
+        expect(f.execute.mock.calls.map((c: any) => c[0])).toEqual(['d', 'f']);
+        wt.stop();
+    });
+});

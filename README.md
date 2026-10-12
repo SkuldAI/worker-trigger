@@ -69,10 +69,11 @@ Each tick: `store.reap(now)` → `store.claim(now)` → run the flow for the job
 | `flow` | flow name, or `(job, unsafe) => name` to route per job; default: the declaring flow |
 | `input` | `(job, unsafe) => data`; default `{ job }` |
 | `context` | `(job, unsafe) => extra` keys merged into the run's context (always a copy of the boot context) |
-| `until` | `'once'` (default) or `'done'`: re-run until the result has `done: true` or `budgetMs` is spent |
+| `until` | `'once'` (default), `'done'` (re-run until the result has `done: true`), or `(result) => boolean`; stops when `budgetMs` is spent |
 | `budgetMs`, `maxLoops`, `pauseMs(result)` | budget, spin guard, pause between loops |
 | `heartbeatMs` | call `store.heartbeat(job)` this often while the flow runs |
-| `then`, `catch` | flows run after `complete` (`{ job, result }`) and after `fail` (`{ job, error }`) |
+| `then`, `catch` | flows run after `complete` (`{ job, result }`) and after `fail` (`{ job, error }`); or `{ flow, input: (job, result \| error) => data }` |
+| `dispatch` | `true`: the declaring flow runs first with `{ job }` and returns `{ flow, input?, skip? }`; the trigger then runs that flow. A name it returns that the engine does not know fails the job instead of silently completing it |
 
 ### QueueStore
 
@@ -94,7 +95,7 @@ callback, complete, release, fail with retry/exhaustion). `mongooseLockStore(mod
 
 ## Runtime
 
-- `start()` returns the stats; `stop()` clears every timer; `stats()` reports per worker
+- `start()` returns the stats and throws when a declared flow is not registered (`start({ onMissing: 'skip' })` logs and leaves those workers stopped instead); `stop()` clears every timer; `stats()` reports per worker
   `enabled`, `running`, `lastTickAt`, `lastClaimAt`, `lastRunAt`, `runs`, `failures` for
   health endpoints.
 - `tick(flowName)` runs one tick on demand (admin "kick" endpoints, tests).

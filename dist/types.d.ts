@@ -60,8 +60,17 @@ export interface QueueTrigger<Job = any, Ctx = any> {
     input?: (job: Job, unsafe: Ctx) => Record<string, unknown> | Promise<Record<string, unknown>>;
     /** Extra keys for the run's context copy (never the boot object itself). */
     context?: (job: Job, unsafe: Ctx) => Record<string, unknown>;
-    /** `once`: one execution per claim (default). `done`: re-run until the result has `done: true` or the budget is spent. */
-    until?: 'once' | 'done';
+    /**
+     * `once`: one execution per claim (default). `done`: re-run until the result has `done: true`
+     * or the budget is spent. A function: re-run until it returns true for a result.
+     */
+    until?: 'once' | 'done' | ((result: any) => boolean);
+    /**
+     * Dispatcher mode: the declaring flow is run first with `{ job }` and must return
+     * `{ flow, input?, skip? }`; the trigger then runs THAT flow with that input. `skip: true`
+     * ends the tick with no store transition (the dispatcher already settled the job).
+     */
+    dispatch?: boolean;
     /** Wall-clock budget per claim when `until: 'done'`. Default 20 000 ms. */
     budgetMs?: number;
     /** Spin guard for `until: 'done'`: more loops than this is treated as a failure. Default 2000. */
@@ -70,10 +79,16 @@ export interface QueueTrigger<Job = any, Ctx = any> {
     pauseMs?: (result: any) => number;
     /** Call `store.heartbeat` this often while a job runs. */
     heartbeatMs?: number;
-    /** Flow run after `complete`, with `{ job, result }`. Its failure is logged, not retried. */
-    then?: string;
-    /** Flow run after `fail`, with `{ job, error }`. Its failure is logged. */
-    catch?: string;
+    /** Flow run after `complete`, with `{ job, result }` (or the mapped input). Its failure is logged, not retried. */
+    then?: string | {
+        flow: string;
+        input?: (job: Job, result: any) => Record<string, unknown>;
+    };
+    /** Flow run after `fail`, with `{ job, error }` (or the mapped input). Its failure is logged. */
+    catch?: string | {
+        flow: string;
+        input?: (job: Job, error: Error) => Record<string, unknown>;
+    };
 }
 export type TriggerDeclaration = IntervalTrigger | QueueTrigger;
 export interface WorkerStats {
@@ -86,6 +101,10 @@ export interface WorkerStats {
     lastClaimAt: number;
     runs: number;
     failures: number;
+}
+export interface StartOptions {
+    /** `throw` (default): refuse to start when a declared flow is missing. `skip`: log and leave those workers stopped. */
+    onMissing?: 'throw' | 'skip';
 }
 export interface WorkerTriggerOptions {
     env?: NodeJS.ProcessEnv;

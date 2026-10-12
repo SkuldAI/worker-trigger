@@ -19,6 +19,8 @@ export interface MongooseQueueSpec<Job = any> {
         filter: Dyn<object, [Date]>;
         set?: Dyn<object, [Date]>;
         inc?: object;
+        /** Any further update operators (e.g. `{ $min: { startedAt: now } }` to stamp a first start). */
+        update?: Dyn<object, [Date]>;
         sort?: object;
         projection?: object;
     };
@@ -49,15 +51,17 @@ export interface MongooseQueueSpec<Job = any> {
         set: Dyn<object, [Job, unknown, Date]>;
         unset?: object;
     };
-    /** Budget spent before done: hand the job back. */
-    release: {
+    /** Budget spent before done: hand the job back. Omit when the flow manages that state itself. */
+    release?: {
         filter?: (job: Job) => object;
         set: Dyn<object, [Job, Date]>;
     };
-    /** The flow threw. Retries until `maxAttempts`, then `exhausted` (or stays retrying when no cap). */
-    fail: {
+    /** The flow threw. Retries until `maxAttempts`, then `exhausted` (or stays retrying when no cap). Omit when the flow's own failure handler owns the state. */
+    fail?: {
         attemptsField?: string;
         maxAttempts?: number;
+        /** Add 1 to the attempts field on failure (default true). False when the claim already counted the attempt. */
+        incrementAttempts?: boolean;
         set: Dyn<object, [Job, Error, Date]>;
         exhausted?: {
             set: Dyn<object, [Job, Error, Date]>;

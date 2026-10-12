@@ -19,6 +19,8 @@ export interface MongooseQueueSpec<Job = any> {
         filter: Dyn<object, [Date]>;
         set?: Dyn<object, [Date]>;
         inc?: object;
+        /** Any further update operators (e.g. `{ $min: { startedAt: now } }` to stamp a first start). */
+        update?: Dyn<object, [Date]>;
         sort?: object;
         projection?: object;
     };
@@ -46,15 +48,17 @@ export interface MongooseQueueSpec<Job = any> {
         set: Dyn<object, [Job, unknown, Date]>;
         unset?: object;
     };
-    /** Budget spent before done: hand the job back. */
-    release: {
+    /** Budget spent before done: hand the job back. Omit when the flow manages that state itself. */
+    release?: {
         filter?: (job: Job) => object;
         set: Dyn<object, [Job, Date]>;
     };
-    /** The flow threw. Retries until `maxAttempts`, then `exhausted` (or stays retrying when no cap). */
-    fail: {
+    /** The flow threw. Retries until `maxAttempts`, then `exhausted` (or stays retrying when no cap). Omit when the flow's own failure handler owns the state. */
+    fail?: {
         attemptsField?: string;
         maxAttempts?: number;
+        /** Add 1 to the attempts field on failure (default true). False when the claim already counted the attempt. */
+        incrementAttempts?: boolean;
         set: Dyn<object, [Job, Error, Date]>;
         exhausted?: { set: Dyn<object, [Job, Error, Date]>; unset?: object; onExhausted?: (job: Job, error: Error) => Promise<void> | void };
     };
@@ -89,6 +93,7 @@ export function mongooseQueueStore<Job = any>(model: ModelLike, spec: MongooseQu
             const update: Record<string, object> = {};
             if (c.set) update.$set = resolve(c.set, now);
             if (c.inc) update.$inc = c.inc;
+            if (c.update) Object.assign(update, resolve(c.update, now));
             const options: Record<string, unknown> = { new: true };
             if (c.sort) options.sort = c.sort;
             if (c.projection) options.projection = c.projection;
@@ -107,16 +112,19 @@ export function mongooseQueueStore<Job = any>(model: ModelLike, spec: MongooseQu
             await exec(model.updateOne(spec.complete.filter ? spec.complete.filter(job) : id(job), u));
         },
         async release(job, now) {
+            if (!spec.release) return;
             await exec(model.updateOne(spec.release.filter ? spec.release.filter(job) : id(job), { $set: resolve(spec.release.set, job, now) }));
         },
         async fail(job, error, now) {
             const f = spec.fail;
+            if (!f) return;
             const field = f.attemptsField ?? 'attempts';
-            const attempts = attemptsOf(job, field) + 1;
+            const increment = f.incrementAttempts !== false;
+            const attempts = attemptsOf(job, field) + (increment ? 1 : 0);
             const exhausted = f.maxAttempts !== undefined && attempts >= f.maxAttempts && !!f.exhausted;
             const u: Record<string, object> = {
                 $set: exhausted ? resolve(f.exhausted!.set, job, error, now) : resolve(f.set, job, error, now),
-                $inc: { [field]: 1 },
+                ...(increment ? { $inc: { [field]: 1 } } : {}),
             };
             if (exhausted && f.exhausted!.unset) u.$unset = f.exhausted!.unset;
             await exec(model.updateOne(id(job), u));

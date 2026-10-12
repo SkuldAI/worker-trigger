@@ -1,4 +1,4 @@
-import type { FlowsLike, TriggerDeclaration, WorkerStats, WorkerTriggerOptions } from './types';
+import type { FlowsLike, StartOptions, TriggerDeclaration, WorkerStats, WorkerTriggerOptions } from './types';
 export * from './types';
 export { mongooseQueueStore, mongooseLockStore } from './mongoose';
 export type { MongooseQueueSpec, ModelLike } from './mongoose';
@@ -30,15 +30,17 @@ export declare class WorkerTrigger<Ctx extends Record<string, unknown> = Record<
      * Start every worker. Throws when a declared flow is not registered: `flows.execute` on an
      * unknown name silently returns its input, which a loop would read as "done" and spin on.
      */
-    start(): WorkerStats[];
+    start(options?: StartOptions): WorkerStats[];
     stop(): void;
     stats(): WorkerStats[];
     /** Run one tick of a worker now (tests, admin "kick" endpoints). Resolves when the tick finishes. */
     tick(w: Worker | string): Promise<void>;
+    private needs;
     private find;
     private isEnabled;
     private runInterval;
     private runQueue;
+    private settleFailure;
 }
 export default WorkerTrigger;
 //# sourceMappingURL=index.d.ts.map

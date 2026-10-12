@@ -89,3 +89,18 @@ describe('mongooseLockStore', () => {
         expect(await locks.acquire('k', 1000, NOW)).toBe(false);
     });
 });
+
+describe('mongooseQueueStore — optional release/fail and attempt counting', () => {
+    it('is a no-op without release/fail specs, and skips the increment when told the claim counted it', async () => {
+        const m = fakeModel();
+        const store = mongooseQueueStore(m, { claim: { filter: {} } });
+        await store.release({ _id: 1 }, NOW);
+        await store.fail({ _id: 1 }, new Error('x'), NOW);
+        expect(m.updateOne).not.toHaveBeenCalled();
+        const counted = mongooseQueueStore(m, { claim: { filter: {} }, fail: { attemptsField: 'deletionAttempts', maxAttempts: 6, incrementAttempts: false, set: { deletionStatus: 'pending' }, exhausted: { set: { deletionStatus: 'failed' } } } });
+        await counted.fail({ _id: 1, deletionAttempts: 5 }, new Error('x'), NOW);
+        expect(m.updateOne).toHaveBeenLastCalledWith({ _id: 1 }, { $set: { deletionStatus: 'pending' } });
+        await counted.fail({ _id: 1, deletionAttempts: 6 }, new Error('x'), NOW);
+        expect(m.updateOne).toHaveBeenLastCalledWith({ _id: 1 }, { $set: { deletionStatus: 'failed' } });
+    });
+});

@@ -125,9 +125,9 @@ class WorkerTrigger {
                 if (typeof t.flow === 'string')
                     names.add(t.flow);
                 if (t.then)
-                    names.add(t.then);
+                    names.add(typeof t.then === 'string' ? t.then : t.then.flow);
                 if (t.catch)
-                    names.add(t.catch);
+                    names.add(typeof t.catch === 'string' ? t.catch : t.catch.flow);
             }
         }
         return [...names].filter((n) => !registered.has(n));
@@ -136,14 +136,22 @@ class WorkerTrigger {
      * Start every worker. Throws when a declared flow is not registered: `flows.execute` on an
      * unknown name silently returns its input, which a loop would read as "done" and spin on.
      */
-    start() {
+    start(options = {}) {
         if (this.started)
             return this.stats();
         const missing = this.missingFlows();
-        if (missing.length)
-            throw new Error(`worker-trigger: flows not registered: ${missing.join(', ')}`);
+        const missingSet = new Set(missing);
+        if (missing.length) {
+            if (options.onMissing !== 'skip')
+                throw new Error(`worker-trigger: flows not registered: ${missing.join(', ')}`);
+            this.logger.error({ type: 'worker_flow_missing', missing, message: `worker-trigger: flows not registered — their workers stay stopped: ${missing.join(', ')}` });
+        }
         this.started = true;
         for (const w of this.workers.values()) {
+            if (this.needs(w).some((n) => missingSet.has(n))) {
+                w.stats.enabled = false;
+                continue;
+            }
             if (!w.stats.enabled) {
                 this.logger.warn({ type: 'worker_disabled', flow: w.flow, message: `${w.flow}: ${describeEnabled(w.trigger.enabled)} — this instance will not run it` });
                 continue;
@@ -204,6 +212,19 @@ class WorkerTrigger {
             worker.stats.running = false;
         }
     }
+    needs(w) {
+        const t = w.trigger;
+        const names = [w.flow];
+        if (t.type === 'queue') {
+            if (typeof t.flow === 'string')
+                names.push(t.flow);
+            if (t.then)
+                names.push(typeof t.then === 'string' ? t.then : t.then.flow);
+            if (t.catch)
+                names.push(typeof t.catch === 'string' ? t.catch : t.catch.flow);
+        }
+        return names;
+    }
     find(flowName) {
         for (const w of this.workers.values())
             if (w.flow === flowName)
@@ -241,9 +262,34 @@ class WorkerTrigger {
         w.stats.lastClaimAt = Date.now();
         w.stats.lastRunAt = w.stats.lastClaimAt;
         w.stats.runs++;
-        const flowName = typeof t.flow === 'function' ? await t.flow(job, this.unsafe) : (t.flow ?? w.flow);
         const context = { ...this.unsafe, ...(t.context?.(job, this.unsafe) ?? {}) };
-        const baseInput = t.input ? await t.input(job, this.unsafe) : { job };
+        let flowName = typeof t.flow === 'function' ? await t.flow(job, this.unsafe) : (t.flow ?? w.flow);
+        let baseInput = t.input ? await t.input(job, this.unsafe) : { job };
+        if (t.dispatch) {
+            // The declaring flow decides what to run; it may also settle the job itself and say so.
+            let decision;
+            try {
+                decision = await this.flows.execute(w.flow, { requestId: (0, crypto_1.randomUUID)(), job }, context);
+            }
+            catch (err) {
+                await this.settleFailure(w, t, store, job, err);
+                return;
+            }
+            if (decision?.skip)
+                return;
+            if (!decision?.flow)
+                throw new Error(`${w.flow}: dispatcher returned no flow`);
+            flowName = decision.flow;
+            baseInput = decision.input ?? baseInput;
+        }
+        // A flow name chosen at run time is not covered by start()'s check. `flows.execute` on an
+        // unknown name returns its input untouched, which would read as a clean completion — fail instead.
+        const registered = this.flows.flows;
+        if (registered && !registered.has(flowName)) {
+            await this.settleFailure(w, t, store, job, new Error(`Flow "${flowName}" is not registered on this instance`));
+            return;
+        }
+        const isDone = (result) => (typeof t.until === 'function' ? t.until(result) : !!result?.done);
         let beat;
         if (t.heartbeatMs && store.heartbeat) {
             beat = setInterval(() => {
@@ -254,7 +300,7 @@ class WorkerTrigger {
         let result;
         let done = false;
         try {
-            if (t.until === 'done') {
+            if (t.until && t.until !== 'once') {
                 const budget = t.budgetMs ?? DEFAULT_BUDGET_MS;
                 const maxLoops = t.maxLoops ?? DEFAULT_MAX_LOOPS;
                 const startedAt = Date.now();
@@ -263,7 +309,7 @@ class WorkerTrigger {
                     if (++loops > maxLoops)
                         throw new Error(`${flowName} spun ${loops} times without reporting done`);
                     result = await this.flows.execute(flowName, { requestId: (0, crypto_1.randomUUID)(), ...baseInput }, context);
-                    done = !!result?.done;
+                    done = isDone(result);
                     const pause = !done && t.pauseMs ? t.pauseMs(result) : 0;
                     if (pause > 0)
                         await sleep(Math.min(pause, budget));
@@ -277,14 +323,7 @@ class WorkerTrigger {
         catch (err) {
             if (beat)
                 clearInterval(beat);
-            w.stats.failures++;
-            const error = err instanceof Error ? err : new Error(String(err));
-            this.logger.error({ type: 'worker_job_failed', flow: w.flow, message: error.message });
-            await store.fail(job, error, this.now()).catch((e) => this.logger.error({ type: 'worker_fail_hook_failed', flow: w.flow, message: messageOf(e) }));
-            if (t.catch) {
-                await this.flows.execute(t.catch, { requestId: (0, crypto_1.randomUUID)(), job, error: error.message }, { ...this.unsafe })
-                    .catch((e) => this.logger.error({ type: 'worker_catch_flow_failed', flow: w.flow, message: messageOf(e) }));
-            }
+            await this.settleFailure(w, t, store, job, err);
             return;
         }
         if (beat)
@@ -292,12 +331,26 @@ class WorkerTrigger {
         if (done) {
             await store.complete(job, result, this.now());
             if (t.then) {
-                await this.flows.execute(t.then, { requestId: (0, crypto_1.randomUUID)(), job, result }, { ...this.unsafe })
+                const flow = typeof t.then === 'string' ? t.then : t.then.flow;
+                const input = typeof t.then === 'object' && t.then.input ? t.then.input(job, result) : { job, result };
+                await this.flows.execute(flow, { requestId: (0, crypto_1.randomUUID)(), ...input }, { ...this.unsafe })
                     .catch((e) => this.logger.error({ type: 'worker_then_flow_failed', flow: w.flow, message: messageOf(e) }));
             }
         }
         else {
             await store.release(job, this.now());
+        }
+    }
+    async settleFailure(w, t, store, job, err) {
+        w.stats.failures++;
+        const error = err instanceof Error ? err : new Error(String(err));
+        this.logger.error({ type: 'worker_job_failed', flow: w.flow, message: error.message });
+        await store.fail(job, error, this.now()).catch((e) => this.logger.error({ type: 'worker_fail_hook_failed', flow: w.flow, message: messageOf(e) }));
+        if (t.catch) {
+            const flow = typeof t.catch === 'string' ? t.catch : t.catch.flow;
+            const input = typeof t.catch === 'object' && t.catch.input ? t.catch.input(job, error) : { job, error: error.message };
+            await this.flows.execute(flow, { requestId: (0, crypto_1.randomUUID)(), ...input }, { ...this.unsafe })
+                .catch((e) => this.logger.error({ type: 'worker_catch_flow_failed', flow: w.flow, message: messageOf(e) }));
         }
     }
 }

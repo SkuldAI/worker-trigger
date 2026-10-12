@@ -35,6 +35,8 @@ function mongooseQueueStore(model, spec) {
                 update.$set = resolve(c.set, now);
             if (c.inc)
                 update.$inc = c.inc;
+            if (c.update)
+                Object.assign(update, resolve(c.update, now));
             const options = { new: true };
             if (c.sort)
                 options.sort = c.sort;
@@ -59,16 +61,21 @@ function mongooseQueueStore(model, spec) {
             await exec(model.updateOne(spec.complete.filter ? spec.complete.filter(job) : id(job), u));
         },
         async release(job, now) {
+            if (!spec.release)
+                return;
             await exec(model.updateOne(spec.release.filter ? spec.release.filter(job) : id(job), { $set: resolve(spec.release.set, job, now) }));
         },
         async fail(job, error, now) {
             const f = spec.fail;
+            if (!f)
+                return;
             const field = f.attemptsField ?? 'attempts';
-            const attempts = attemptsOf(job, field) + 1;
+            const increment = f.incrementAttempts !== false;
+            const attempts = attemptsOf(job, field) + (increment ? 1 : 0);
             const exhausted = f.maxAttempts !== undefined && attempts >= f.maxAttempts && !!f.exhausted;
             const u = {
                 $set: exhausted ? resolve(f.exhausted.set, job, error, now) : resolve(f.set, job, error, now),
-                $inc: { [field]: 1 },
+                ...(increment ? { $inc: { [field]: 1 } } : {}),
             };
             if (exhausted && f.exhausted.unset)
                 u.$unset = f.exhausted.unset;
