@@ -102,3 +102,7 @@ callback, complete, release, fail with retry/exhaustion). `mongooseLockStore(mod
 - `missingFlows()` lists declared flows the engine does not know.
 - Every flow run gets `{ ...unsafe }`, never the boot object: whatever a flow writes into its
   context stays with that run.
+
+## License
+
+MIT
