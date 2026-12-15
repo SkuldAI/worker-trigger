@@ -1,4 +1,4 @@
-# @codeinkit/worker-trigger
+# @skuldai/worker-trigger
 
 Background triggers for [`@codeinkit/flows`](https://www.npmjs.com/package/@codeinkit/flows).
 Where `@codeinkit/http-trigger` runs a flow for an HTTP request, this runs a flow on a timer
@@ -18,7 +18,7 @@ export default [loadDueSubscriptions, reconcileEach, report];
 
 ```ts
 // src/flows/account/process_account_deletion.ts
-import { mongooseQueueStore } from '@codeinkit/worker-trigger';
+import { mongooseQueueStore } from '@skuldai/worker-trigger';
 export const triggers = [{
   type: 'queue',
   every: 30_000,
@@ -35,7 +35,7 @@ export default [loadAccount, cancelSubscription, deleteOwnedData, deleteAccountD
 ```
 
 ```ts
-import { WorkerTrigger, mongooseLockStore } from '@codeinkit/worker-trigger';
+import { WorkerTrigger, mongooseLockStore } from '@skuldai/worker-trigger';
 
 const workers = new WorkerTrigger(flows, unsafe, {
   logger,

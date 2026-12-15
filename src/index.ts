@@ -1,5 +1,5 @@
 /**
- * @codeinkit/worker-trigger — background triggers for @codeinkit/flows.
+ * @skuldai/worker-trigger — background triggers for @codeinkit/flows.
  *
  * A flow file opts in by exporting a trigger, exactly like @codeinkit/http-trigger:
  *
