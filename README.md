@@ -1,7 +1,7 @@
 # @skuldai/worker-trigger
 
-Background triggers for [`@codeinkit/flows`](https://www.npmjs.com/package/@codeinkit/flows).
-Where `@codeinkit/http-trigger` runs a flow for an HTTP request, this runs a flow on a timer
+Background triggers for [`@skuldai/flows`](https://www.npmjs.com/package/@skuldai/flows).
+Where `@skuldai/http-trigger` runs a flow for an HTTP request, this runs a flow on a timer
 (`interval`) or for each job it claims from a queue (`queue`). The trigger is declared in the
 flow file, next to the array it drives, so reading the flow tells you when it runs.
 

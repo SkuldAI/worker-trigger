@@ -1,7 +1,7 @@
 /**
- * @skuldai/worker-trigger — background triggers for @codeinkit/flows.
+ * @skuldai/worker-trigger — background triggers for @skuldai/flows.
  *
- * A flow file opts in by exporting a trigger, exactly like @codeinkit/http-trigger:
+ * A flow file opts in by exporting a trigger, exactly like @skuldai/http-trigger:
  *
  *   export const triggers = [{ type: 'interval', every: 60_000, lock: { key: 'billing', windowMs: DAY } }];
  *   export const triggers = [{ type: 'queue', every: 1_000, enabled: 'PROCESS_STORY_QUEUE', store: ... }];
