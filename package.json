@@ -1,7 +1,7 @@
 {
-  "name": "@codeinkit/worker-trigger",
+  "name": "@skuldai/worker-trigger",
   "version": "1.0.0",
-  "description": "Background triggers for @codeinkit/flows: `interval` ticks and `queue` workers (claim, lease, retry, budget) declared as `triggers` in flow files, like @codeinkit/http-trigger does for HTTP.",
+  "description": "Background triggers for @skuldai/flows: `interval` ticks and `queue` workers (claim, lease, retry, budget) declared as `triggers` in flow files, like @skuldai/http-trigger does for HTTP.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
@@ -21,7 +21,18 @@
     "interval",
     "trigger"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SkuldAI/worker-trigger.git"
+  },
+  "homepage": "https://github.com/SkuldAI/worker-trigger#readme",
+  "bugs": {
+    "url": "https://github.com/SkuldAI/worker-trigger/issues"
+  },
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=18"
   },
